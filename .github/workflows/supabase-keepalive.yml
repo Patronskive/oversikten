@@ -1,28 +1,42 @@
 name: Supabase keep-alive
 
 # Holder Supabase-prosjektet "stedsassistent" våkent, så gratisplanen
-# ikke setter det på pause etter 7 dager uten trafikk.
+# ikke setter det på pause. Supabase ser på databaseaktivitet over siste
+# uke og anbefaler "noen forespørsler hver dag" – ett ping hver 3. dag var
+# for lite (og GitHub kan forsinke planlagte kjøringer i flere døgn).
+# Derfor: fire kjøringer i døgnet, med både lesing og en liten skriving.
 on:
   schedule:
-    - cron: "17 6 */3 * *"   # ca. hver 3. dag kl. 06:17 UTC
+    - cron: "23 */6 * * *"   # hver 6. time, kl. xx:23 UTC
   workflow_dispatch:          # kan også kjøres manuelt fra Actions-fanen
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: https://znpoutzszgfuljbjbqca.supabase.co
+      # Publishable-nøkkelen er offentlig og gir kun lesetilgang via RLS
+      SUPABASE_KEY: sb_publishable_JSt8H9m3o39pRnoy3CzKMg_z95rFLTh
     steps:
-      - name: Les én rad fra kommune via REST-API-et
-        env:
-          SUPABASE_URL: https://znpoutzszgfuljbjbqca.supabase.co
-          # Publishable-nøkkelen er offentlig og gir kun lesetilgang via RLS
-          SUPABASE_KEY: sb_publishable_JSt8H9m3o39pRnoy3CzKMg_z95rFLTh
+      - name: Les én rad fra kommune
         run: |
-          status=$(curl -s -o response.json -w "%{http_code}" \
+          status=$(curl -s -o response.json -w "%{http_code}" --retry 3 --retry-delay 20 \
             "$SUPABASE_URL/rest/v1/kommune?select=*&limit=1" \
             -H "apikey: $SUPABASE_KEY")
-          echo "HTTP $status"
-          head -c 300 response.json; echo
+          echo "HTTP $status"; head -c 300 response.json; echo
           if [ "$status" != "200" ]; then
             echo "::error::Supabase svarte $status – prosjektet kan være pauset."
+            exit 1
+          fi
+
+      - name: Skriv hjerteslag (rpc keepalive)
+        run: |
+          status=$(curl -s -o response.json -w "%{http_code}" --retry 3 --retry-delay 20 \
+            -X POST "$SUPABASE_URL/rest/v1/rpc/keepalive" \
+            -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}')
+          echo "HTTP $status"; head -c 300 response.json; echo
+          if [ "$status" != "200" ]; then
+            echo "::error::keepalive-RPC svarte $status."
             exit 1
           fi
